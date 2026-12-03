@@ -1,0 +1,6 @@
+offline-moment.nohowlab.top {
+	encode gzip zstd
+
+	# 后端 Go 服务（apps/om），监听 127.0.0.1:8099
+	reverse_proxy 127.0.0.1:8099
+}
