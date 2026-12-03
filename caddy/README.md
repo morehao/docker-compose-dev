@@ -48,6 +48,111 @@ docker compose up -d
 docker logs caddy 2>&1 | tail -n 50   # 观察证书签发
 ```
 
+## 添加新域名（日常运维）
+
+加一个域名 = **DNS 解析 → 新增一个 `conf.d/*.caddy` → `validate` → 推上去 `reload`**。证书由
+Caddy 自动申请，无需任何证书配置。
+
+### 1. DNS 先解析到本机
+
+给新域名加 A 记录指向本机公网 IP（如 `49.232.218.218`）。**必须先解析生效**，否则
+ACME（HTTP-01）签发失败。验证时用公共 DNS 或服务器视角（本机若走代理，`dig` 会拿到
+fake-ip，不准）：
+
+```bash
+dig +short @1.1.1.1 new.nohowlab.top     # 应返回本机公网 IP
+```
+
+### 2. 在 `conf.d/` 新增站点文件
+
+一个域名/服务一个文件，文件名用小写短横线（如 `app.caddy`）。按站点形态选模板：
+
+**纯反代到后端端口**（最常见）：
+
+```caddyfile
+app.nohowlab.top {
+	encode gzip zstd
+	reverse_proxy 127.0.0.1:8200
+}
+```
+
+**纯静态站点**（root 须为容器内路径，见「静态站点挂载」）：
+
+```caddyfile
+docs.nohowlab.top {
+	root * /srv/web/docs
+	encode gzip zstd
+	try_files {path} {path}/ /index.html
+	file_server
+}
+```
+
+**静态 + 反代混合**：
+
+```caddyfile
+web.nohowlab.top {
+	root * /srv/web/webapp
+	encode gzip zstd
+	handle /v1/* {
+		reverse_proxy 127.0.0.1:8300
+	}
+	handle {
+		try_files {path} {path}/ /index.html
+		file_server
+	}
+}
+```
+
+> 域名直接写在块头，不需要 nginx 的 `server_name`；也不要写任何证书/端口配置，
+> HTTP→HTTPS 跳转、ACME 申请与续期都由 Caddy 自动完成。
+
+### 3. 本地校验
+
+按下方「本地校验」跑 `caddy validate`，输出 `Valid configuration` 再继续。
+
+### 4. 推到服务器并热加载（零停机）
+
+```bash
+# 拷新文件到服务器（以 new.caddy 为例）
+scp caddy/conf.d/new.caddy <server>:/tmp/new.caddy
+ssh <server> 'sudo mv /tmp/new.caddy /opt/caddy/conf.d/new.caddy'
+
+# 热加载：不重启容器、不断现有连接，并自动为新域名申请证书
+ssh <server> 'cd /opt/caddy && sudo docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile'
+```
+
+### 5. 验证
+
+```bash
+# 服务器本地（--resolve 强制走本机）
+ssh <server> 'curl -sI --resolve new.nohowlab.top:443:127.0.0.1 https://new.nohowlab.top/ | head -1'
+# 观察证书签发
+ssh <server> 'cd /opt/caddy && sudo docker compose logs --tail=30 caddy | grep -iE "new.nohowlab.top|obtained|error"'
+```
+
+外部真实访问返回 200 且证书有效即完成。
+
+### 6. 入库
+
+改动走分支 + PR，不直接提交 `main`：
+
+```bash
+git switch -c feat/add-domain-new
+git add caddy/conf.d/new.caddy
+git commit -m "feat(caddy): add new.nohowlab.top reverse proxy"
+git push origin HEAD && gh pr create --base main --fill
+```
+
+### 注意
+
+- **反代目标**：Caddy 是 `network_mode: host`，后端服务只要绑在 `127.0.0.1:<端口>` 即可被
+  `reverse_proxy 127.0.0.1:<端口>` 访问。
+- **静态站点多一个目录**：容器内静态源只有 `/srv/web`（=宿主 `/opt/ark-iam/web`）。新静态站
+  放在 `/opt/ark-iam/web/<子目录>` 下即可直接引用；若要用别的宿主目录，需在
+  `docker-compose.yml` 增加挂载并 `docker compose up -d` 重启容器（不是 reload）。
+- **改 `conf.d` 用 `caddy reload`**（零停机）；**只有改 `docker-compose.yml`**（挂载/端口）
+  才需要 `docker compose up -d`。
+
 ## 本地校验（不启动、不申请证书）
 
 改完 Caddyfile / conf.d 后，先离线校验语法再 reload：
