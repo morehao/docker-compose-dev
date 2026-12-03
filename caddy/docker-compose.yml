@@ -1,0 +1,17 @@
+services:
+  caddy:
+    container_name: caddy
+    image: caddy:2-alpine
+    restart: unless-stopped
+    # host 模式下 Caddy 直接监听宿主 80/443，并反代 127.0.0.1:810x，无需容器网络绕路。
+    # 注意：network_mode: host 与 ports 段同时存在会告警，且 ports 在 host 模式下不生效，故不写 ports。
+    network_mode: host
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./conf.d:/etc/caddy/conf.d:ro
+      - ./data:/data            # 证书 + ACME 自动存储，持久化（.gitignore，不入库）
+      - ./config:/config        # Caddy 运行时配置存档（.gitignore，不入库）
+      # 宿主静态站点目录挂进容器，供 conf.d/iam.caddy 的 root /srv/web/* 读取（只读）
+      - /opt/ark-iam/web:/srv/web:ro
+    environment:
+      - TZ=Asia/Shanghai
