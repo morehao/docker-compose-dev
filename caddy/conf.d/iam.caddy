@@ -1,0 +1,209 @@
+# Ark IAM —— 由宿主机 nginx /etc/nginx/sites-available/iam.conf 1:1 译为 Caddy。
+#
+# 静态站点目录（Caddy 容器内路径，部署时把宿主 /opt/ark-iam/web/* 挂进来）：
+#   /srv/web/login     ← /opt/ark-iam/web/login    （登录页 + issuer）
+#   /srv/web/console   ← /opt/ark-iam/web/console  （平台管理台 platform_admin_web）
+#   /srv/web/tenant    ← /opt/ark-iam/web/tenant   （租户管理台 tenant_admin_web）
+#   /srv/web/login-d   ← /opt/ark-iam/web/login-d  （D 域（iam-backup）独立登录页）
+#
+# HTTP→HTTPS、ACME 申请与续期由 Caddy 全自动完成，无需照搬 nginx 的
+# /.well-known/acme-challenge 与 301 server 块。
+
+# ---------- 根域 / www：只跳转到 iam 主站 ----------
+nohowlab.top, www.nohowlab.top {
+	redir https://iam.nohowlab.top{uri} permanent
+}
+
+# ---------- 登录页 + OIDC issuer ----------
+iam.nohowlab.top {
+	root * /srv/web/login
+	encode gzip zstd
+
+	# 后端反代 gateway（:8100）
+	handle /v1/* {
+		reverse_proxy 127.0.0.1:8100
+	}
+	handle /oidc/* {
+		reverse_proxy 127.0.0.1:8100
+	}
+	handle /config.json {
+		reverse_proxy 127.0.0.1:8100
+	}
+	handle /install/status {
+		reverse_proxy 127.0.0.1:8100
+	}
+	# 引导令牌等价于「创建平台管理员」的权限：仅本机放行，其余 403。
+	# 引导已完成（2026-12-02）；需要重做引导时才临时放开。
+	# 仅本机放行：命名 matcher 同时约束 path 与 remote_ip。
+	@initlocal {
+		path /install/initialize
+		remote_ip 127.0.0.1/8 ::1/128
+	}
+	handle @initlocal {
+		reverse_proxy 127.0.0.1:8100
+	}
+	handle /install/initialize {
+		respond 403
+	}
+
+	# 静态资源：长缓存
+	handle /assets/* {
+		header Cache-Control "public, immutable"
+		header Expires "7d"
+		file_server
+	}
+
+	# index.html 不缓存
+	handle /index.html {
+		header Cache-Control "no-store"
+		file_server
+	}
+
+	# SPA 兜底
+	handle {
+		try_files {path} {path}/ /index.html
+		file_server
+	}
+
+	# 控制台以 iframe 打本域做静默续期（oidc-client-ts 的 prompt=none），
+	# 不能用 X-Frame-Options: SAMEORIGIN，否则续期链路被掐断。
+	header {
+		X-Content-Type-Options nosniff
+		Content-Security-Policy "frame-ancestors 'self' https://iam-platform.nohowlab.top https://iam-tenant.nohowlab.top"
+	}
+}
+
+# ---------- 平台管理台（静态 root + 反代 gateway）----------
+iam-platform.nohowlab.top {
+	root * /srv/web/console
+	encode gzip zstd
+
+	handle /v1/* {
+		reverse_proxy 127.0.0.1:8100
+	}
+	handle /oidc/* {
+		reverse_proxy 127.0.0.1:8100
+	}
+	handle /config.json {
+		reverse_proxy 127.0.0.1:8100
+	}
+	handle /assets/* {
+		header Cache-Control "public, immutable"
+		header Expires "7d"
+		file_server
+	}
+	handle /index.html {
+		header Cache-Control "no-store"
+		file_server
+	}
+	handle {
+		try_files {path} {path}/ /index.html
+		file_server
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		Content-Security-Policy "frame-ancestors 'self'"
+	}
+}
+
+# ---------- 租户管理台（静态 root + 反代 gateway）----------
+iam-tenant.nohowlab.top {
+	root * /srv/web/tenant
+	encode gzip zstd
+
+	handle /v1/* {
+		reverse_proxy 127.0.0.1:8100
+	}
+	handle /oidc/* {
+		reverse_proxy 127.0.0.1:8100
+	}
+	handle /config.json {
+		reverse_proxy 127.0.0.1:8100
+	}
+	handle /assets/* {
+		header Cache-Control "public, immutable"
+		header Expires "7d"
+		file_server
+	}
+	handle /index.html {
+		header Cache-Control "no-store"
+		file_server
+	}
+	handle {
+		try_files {path} {path}/ /index.html
+		file_server
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		Content-Security-Policy "frame-ancestors 'self'"
+	}
+}
+
+# ---------- 租户自定义域（D 演示：iam-backup.nohowlab.top）----------
+# 静态前端复用 tenant（托管在 /srv/web/tenant），/v1 /oidc /config.json 反代 gateway(:8101)，
+# Host 透传供 enableHostBinding 路由；登录页走独立 /login/（base=/login/ 构建，托管在 /srv/web/login-d）。
+iam-backup.nohowlab.top {
+	root * /srv/web/tenant
+	encode gzip zstd
+
+	# D 域不暴露初始化端点：显式 404（避免 SPA 兜底返回 HTML 200 让 login-web 的
+	# InstallGuard 误判 initialized=false 而跳去 /install）。axios 拿到 404 → 探测失败 → 按"已初始化"放行。
+	handle /install/status {
+		respond 404
+	}
+
+	# 后端反代 gateway（:8101）
+	handle /v1/* {
+		reverse_proxy 127.0.0.1:8101
+	}
+	handle /oidc/* {
+		reverse_proxy 127.0.0.1:8101
+	}
+	handle /config.json {
+		reverse_proxy 127.0.0.1:8101
+	}
+
+	# 保留查询串（authRequestID 在 query 上，丢了会退化成"缺 authRequestID"→跳控制台）
+	handle /login {
+		redir /login/{query} 302
+	}
+
+	# 独立登录页静态资源（base=/login/ 构建，宿主 /opt/ark-iam/web/login-d/ 下直接是 assets/ + index.html）
+	# nginx alias 语义：/login/<x> ⇒ login-d/<x>。handle_path 会剥掉匹配前缀，
+	# 因此 root 需能抵消剥掉的层级：
+	#   /login/assets/* 剥掉 /login/assets 后剩 x ⇒ root 指向 login-d/assets ⇒ login-d/assets/x
+	handle_path /login/assets/* {
+		root * /srv/web/login-d/assets
+		header Cache-Control "public, immutable"
+		header Expires "7d"
+		file_server
+	}
+	#   /login/* 剥掉 /login 后剩 x ⇒ root 指向 login-d ⇒ login-d/x
+	#   已剥前缀，兜底用 /index.html（而非 /login/index.html）
+	handle_path /login/* {
+		root * /srv/web/login-d
+		try_files {path} {path}/ /index.html
+		file_server
+	}
+
+	handle /assets/* {
+		header Cache-Control "public, immutable"
+		header Expires "7d"
+		file_server
+	}
+	handle /index.html {
+		header Cache-Control "no-store"
+		file_server
+	}
+	handle {
+		try_files {path} {path}/ /index.html
+		file_server
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		Content-Security-Policy "frame-ancestors 'self'"
+	}
+}

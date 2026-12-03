@@ -13,6 +13,7 @@ docker network create local_net
 
 | 目录 | 服务 | 说明 |
 |------|------|------|
+| `caddy/` | Caddy | 反向代理 + 自动 HTTPS |
 | `casdoor/` | Casdoor | 身份认证平台 |
 | `docker-shell/` | Docker Shell | Docker 操作脚本 |
 | `elasticsearch/` | Elasticsearch | 全文检索引擎 |
