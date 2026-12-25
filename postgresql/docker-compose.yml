@@ -1,6 +1,6 @@
 services:
   postgres18:
-    image: postgres:18.4
+    image: pgvector/pgvector:pg18
     container_name: postgres18
     ports:
       - "5432:5432"
